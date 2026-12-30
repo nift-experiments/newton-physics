@@ -1,0 +1,160 @@
+{
+  "project": "newton",
+  "variant": "faithful",
+  "campaign": "Round 2",
+  "host": "g6-dedicated-4 4vCPU/8GiB us-sea",
+  "results": {
+    "cold_source_to_site_valid_notebook_cache_seconds": {
+      "n": 3,
+      "median": 8.4635,
+      "min": 8.4256,
+      "max": 8.6678,
+      "samples": [
+        8.4256,
+        8.4635,
+        8.6678
+      ]
+    },
+    "prepared_input_full_seconds": {
+      "n": 3,
+      "median": 0.3334,
+      "min": 0.3292,
+      "max": 0.3346,
+      "samples": [
+        0.3292,
+        0.3334,
+        0.3346
+      ]
+    },
+    "settled_no_change_seconds": {
+      "n": 10,
+      "median": 0.221,
+      "min": 0.2166,
+      "max": 0.2256,
+      "samples": [
+        0.2166,
+        0.2192,
+        0.2194,
+        0.2199,
+        0.2204,
+        0.2215,
+        0.2215,
+        0.2222,
+        0.2237,
+        0.2256
+      ]
+    },
+    "settled_no_change_rebuilt": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ordinary_doc_edit_seconds": {
+      "n": 5,
+      "median": 0.7287,
+      "min": 0.6991,
+      "max": 0.7468,
+      "samples": [
+        0.6991,
+        0.7279,
+        0.7287,
+        0.7385,
+        0.7468
+      ]
+    },
+    "ordinary_doc_edit_rebuilt": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "notebook_prose_edit_no_execution_seconds": {
+      "n": 3,
+      "median": 0.6538,
+      "min": 0.6405,
+      "max": 0.6689,
+      "samples": [
+        0.6405,
+        0.6538,
+        0.6689
+      ]
+    },
+    "notebook_prose_edit_rebuilt": [
+      1,
+      1,
+      1
+    ],
+    "notebook_code_edit_invalidation_seconds": {
+      "n": 1,
+      "median": 0.199,
+      "min": 0.199,
+      "max": 0.199,
+      "samples": [
+        0.199
+      ]
+    },
+    "notebook_code_edit_rejected_without_stale_cache": true,
+    "dependency_version_invalidation_seconds": {
+      "n": 1,
+      "median": 0.1977,
+      "min": 0.1977,
+      "max": 0.1977,
+      "samples": [
+        0.1977
+      ]
+    },
+    "dependency_version_change_rejected": true,
+    "template_edit_seconds": {
+      "n": 5,
+      "median": 0.3257,
+      "min": 0.3204,
+      "max": 0.3284,
+      "samples": [
+        0.3204,
+        0.3225,
+        0.3257,
+        0.3279,
+        0.3284
+      ]
+    },
+    "template_edit_rebuilt": [
+      295,
+      295,
+      295,
+      295,
+      295
+    ],
+    "add_document_seconds": {
+      "n": 3,
+      "median": 0.2211,
+      "min": 0.216,
+      "max": 1.8409,
+      "samples": [
+        0.216,
+        0.2211,
+        1.8409
+      ]
+    },
+    "delete_document_seconds": {
+      "n": 3,
+      "median": 0.2176,
+      "min": 0.2172,
+      "max": 0.2226,
+      "samples": [
+        0.2172,
+        0.2176,
+        0.2226
+      ]
+    },
+    "add_delete_output_ok": true
+  },
+  "round1_reference": "see evidence/round2 and report historical sections"
+}

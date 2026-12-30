@@ -1,0 +1,25 @@
+{
+  "project": "newton",
+  "variant": "faithful",
+  "stats": {
+    "expected_routes": 295,
+    "produced_routes": 295,
+    "missing_routes": 0,
+    "extra_routes": 0,
+    "pages_content_compared": 295,
+    "content_mismatches": 0,
+    "link_audit": {
+      "links_checked": 95377,
+      "anchors_checked": 2186,
+      "missing_targets": 0,
+      "issues_count": 0,
+      "issues_sample": []
+    },
+    "search_index_bytes": 305799,
+    "issues_count": 0,
+    "issues_sample": [],
+    "seconds": 28.195
+  },
+  "issues_count": 0,
+  "issues": []
+}
