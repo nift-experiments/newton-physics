@@ -8,7 +8,7 @@ dependency fingerprint is invalid and are otherwise rendered from cached
 outputs. Unchanged outputs and search entries are never rewritten.
 """
 from __future__ import annotations
-import argparse, gzip, hashlib, json, os, re, shutil, subprocess, sys, time
+import argparse, gzip, hashlib, json, os, pickle, re, shutil, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from r2lib import read_json, write_json_if_changed, write_text_if_changed, write_bytes_if_changed, load_manifest, save_manifest, sha256_file, sha256_bytes
@@ -110,10 +110,23 @@ def docs_stage(docs_root: Path, manifest, all_route_titles):
     old_files=set(prev.get('files',[])); new_files=set(sig.keys()); deleted=sorted(old_files-new_files)
     first=not (GEN/'routes'/'index.json').exists() or not prev.get('sig')
     if first: changed=list(files)
-    labels=read_labels(docs_root,files) if (first or changed or deleted) else prev.get('labels',{})
+    if first or changed or deleted:
+        if not first and prev.get('labels') is not None:
+            drop={route_for(p.relative_to(docs_root)) for p in changed} | {route_for(Path(r)) for r in deleted}
+            labels={k:v for k,v in prev['labels'].items() if v not in drop}
+            for p in changed:
+                rel=p.relative_to(docs_root); route=route_for(rel)
+                txt=p.read_text(encoding='utf-8',errors='replace')
+                for m in re.finditer(r'(?m)^\s*\.\.\s+_([^:\n]+):\s*$',txt): labels[m.group(1).strip()]=route
+                for m in re.finditer(r'(?m)^\s*\(([^()\n]+)\)=\s*$',txt): labels[m.group(1).strip()]=route
+        else:
+            labels=read_labels(docs_root,files)
+    else:
+        labels=prev.get('labels',{})
     deleted_routes=[route_for(Path(rel)) for rel in deleted]
     changed_routes=list(deleted_routes)
     ids_changed=set(deleted_routes)
+    titles_changed=bool(deleted)
     images=[]
     if changed:
         import r2doc as _r2doc
@@ -143,6 +156,7 @@ def docs_stage(docs_root: Path, manifest, all_route_titles):
             old_ids=set(re.findall(r'\bid="([^"]+)"', oldrec.get('body','') or ''))
         new_ids=set(re.findall(r'\bid="([^"]+)"', body or ''))
         if old_ids!=new_ids: ids_changed.add(route)
+        if all_route_titles.get(route) != title: titles_changed=True
         if write_json_if_changed(GEN/'routes'/(route+'.json'), rec, compact=True): changed_routes.append(route)
         all_route_titles[route]=title
         for src,dest_rel in res.get('images',[]): images.append((src,dest_rel))
@@ -161,7 +175,7 @@ def docs_stage(docs_root: Path, manifest, all_route_titles):
         all_route_titles[route]=title
     copied=copy_images(images)
     prev.update({'sig':sig,'stats':stats,'files':sorted(sig.keys()),'labels':labels})
-    return {'changed':bool(changed_routes),'changed_routes':changed_routes,'ids_changed':sorted(ids_changed),'rendered':len(changed),'deleted':len(deleted),'images_copied':copied,'seconds':round(time.perf_counter()-t0,3)}
+    return {'changed':bool(changed_routes),'changed_routes':changed_routes,'ids_changed':sorted(ids_changed),'titles_changed':titles_changed,'rendered':len(changed),'deleted':len(deleted),'images_copied':copied,'seconds':round(time.perf_counter()-t0,3)}
 
 def tree_signature(newton_repo):
     if not newton_repo: return ''
@@ -187,13 +201,38 @@ def notebook_fingerprint(nb_path: Path, deps_sha: str, tree_sig: str):
         payload=nb_path.read_text(encoding='utf-8',errors='replace')
     return sha256_bytes(payload.encode() + deps_sha.encode() + tree_sig.encode())
 
-def notebook_stage(docs_root: Path, manifest, all_route_titles, seed_dir=None, exec_python=None, newton_repo=None, execute=False):
+def notebook_stage(docs_root: Path, manifest, all_route_titles, seed_dir=None, exec_python=None, newton_repo=None, execute=False, notebook_workers=1):
     t0=time.perf_counter(); prev=manifest.setdefault('notebooks', {})
     nb_dir=docs_root/'tutorials'; cache_dir=GEN/'notebook-cache'; cache_dir.mkdir(parents=True, exist_ok=True)
     deps_path=ROOT/'source'/'notebook-dependencies.json'
     deps_sha=sha256_file(deps_path) if deps_path.exists() else sha256_bytes(b'{}')
-    changed_routes=[]; rendered=0; executed=0; exec_seconds=0.0; images=[]
+    changed_routes=[]; rendered=0; executed=0; exec_seconds=0.0; images=[]; titles_changed=False
     tree_sig=tree_signature(Path(newton_repo) if newton_repo else None)
+    notebook_timings={}
+    # Parallelise independent notebook execution when requested. Each notebook runs in its own subprocess.
+    if exec_python and int(notebook_workers or 1) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        jobs=[]
+        for p in sorted(nb_dir.glob('*.ipynb')):
+            fp=notebook_fingerprint(p, deps_sha, tree_sig)
+            cache_path=cache_dir/(p.stem+'.ipynb'); meta_path=cache_dir/(p.stem+'.meta.json')
+            prev_entry=prev.get(p.stem, {})
+            valid=prev_entry.get('fingerprint')==fp and cache_path.exists()
+            if not valid:
+                jobs.append((p,fp,cache_path,meta_path))
+        if jobs:
+            def _exec(job):
+                p,fp,cache_path,meta_path=job; start=time.perf_counter(); tmp=cache_path.with_suffix('.tmp.ipynb')
+                shutil.copyfile(p,tmp)
+                cmd=[exec_python,'-m','nbconvert','--to','notebook','--execute','--inplace','--ExecutePreprocessor.timeout=1200',str(tmp)]
+                r=subprocess.run(cmd,capture_output=True,text=True,env={**os.environ,'NEWTON_SPHINX_BUILD':'1'})
+                if r.returncode!=0: raise RuntimeError('notebook execution failed ('+p.name+'): '+r.stderr[-1000:])
+                tmp.replace(cache_path); write_json_if_changed(meta_path, {'fingerprint':fp})
+                return p.stem, time.perf_counter()-start, fp
+            with ThreadPoolExecutor(max_workers=min(int(notebook_workers),len(jobs))) as ex:
+                futs=[ex.submit(_exec,j) for j in jobs]
+                for f in as_completed(futs):
+                    stem,secs,fp=f.result(); prev[stem]={'fingerprint':fp}; executed+=1; exec_seconds+=secs; notebook_timings[stem]=round(secs,3)
     for p in sorted(nb_dir.glob('*.ipynb')):
         rel=p.relative_to(docs_root); route='tutorials/'+p.stem
         fp=notebook_fingerprint(p, deps_sha, tree_sig)
@@ -225,7 +264,7 @@ def notebook_stage(docs_root: Path, manifest, all_route_titles, seed_dir=None, e
                 if r.returncode!=0:
                     raise SystemExit('notebook execution failed: '+r.stderr[-1000:])
                 tmp.replace(cache_path); write_json_if_changed(meta_path, {'fingerprint':fp})
-                prev_entry={'fingerprint':fp}; executed+=1; exec_seconds+=time.perf_counter()-start
+                prev_entry={'fingerprint':fp}; executed+=1; exec_seconds+=time.perf_counter()-start; notebook_timings[p.stem]=round(time.perf_counter()-start,3)
             else:
                 raise SystemExit(f'notebook cache invalid/missing for {p.name}; provide --exec-python or --seed-dir')
         prev_entry['render_sha']=render_sha
@@ -257,6 +296,7 @@ def notebook_stage(docs_root: Path, manifest, all_route_titles, seed_dir=None, e
              'document_title':title+TITLE_SUFFIX,'canonical':'https://newton-physics.github.io/newton/stable/'+rel.with_suffix('.html').as_posix(),
              'body':body,'toc':toc,'has_math':('class="math"' in body),'has_mermaid':('class="mermaid"' in body)}
         chrome_for(route, rec, manifest.get('sidebar_html',''))
+        if all_route_titles.get(route) != title: titles_changed=True
         if write_json_if_changed(GEN/'routes'/(route+'.json'), rec, compact=True): changed_routes.append(route)
         all_route_titles[route]=title
         images.extend(res.get('images',[]))
@@ -268,7 +308,7 @@ def notebook_stage(docs_root: Path, manifest, all_route_titles, seed_dir=None, e
             route='tutorials/'+stem; rf=GEN/'routes'/(route+'.json')
             if rf.exists(): rf.unlink(); changed_routes.append(route)
             prev.pop(stem,None)
-    return {'changed':bool(changed_routes),'changed_routes':changed_routes,'executed':executed,'exec_seconds':round(exec_seconds,2),'seconds':round(time.perf_counter()-t0,3)}
+    return {'changed':bool(changed_routes),'changed_routes':changed_routes,'executed':executed,'exec_seconds':round(exec_seconds,2),'notebook_timings':notebook_timings,'titles_changed':titles_changed,'seconds':round(time.perf_counter()-t0,3)}
 
 def update_chrome_and_nav(all_route_titles, manifest, changed_routes):
     # Build nav/sidebar once route titles known; rewrite only records whose chrome changed.
@@ -354,10 +394,12 @@ def fix_links(manifest, changed_routes, force_api=False):
     return changed
 
 def search_stage(manifest, changed_routes=None):
-    t0=time.perf_counter(); cache_path=GEN/'search-cache.json'
+    t0=time.perf_counter(); cache_path=GEN/'search-cache.pkl'
     if changed_routes is not None and (PUBLIC/'search-index.json').exists() and cache_path.exists():
         if not changed_routes: return {'docs':manifest.get('search',{}).get('docs',0),'parsed':0,'changed':False,'skipped':True,'seconds':round(time.perf_counter()-t0,4)}
-        cache=read_json(cache_path,{}) or {}; entries=cache.get('entries',{}); parsed=0
+        try: cache=pickle.loads(cache_path.read_bytes()) or {}
+        except Exception: cache={}
+        entries=cache.get('entries',{}); parsed=0
         for route in changed_routes:
             rel=route+'.json'; p=GEN/'routes'/rel
             if not p.exists(): entries.pop(rel,None); continue
@@ -374,7 +416,7 @@ def search_stage(manifest, changed_routes=None):
     for e in sorted(entries.values(), key=lambda x:x['u']):
         if e['u'] in seen: continue
         seen.add(e['u']); docs.append(e)
-    write_json_if_changed(cache_path, {'entries':entries}, compact=True)
+    cache_path.write_bytes(pickle.dumps({'entries':entries}, protocol=4))
     write_text_if_changed(PUBLIC/'search-index.json', json.dumps({'version':1,'docs':docs},ensure_ascii=False,separators=(',',':')))
     if MODE=='faithful':
         payload='window.Search = ' + json.dumps({'docnames':[d['u'] for d in docs],'titles':[d['t'] for d in docs],'text':[d['x'][:1200] for d in docs]},separators=(',',':')) + ';\n'
@@ -403,14 +445,14 @@ def track_stage(manifest, force=True):
     write_json_if_changed(ROOT/'.nift'/'tracked.json', {'tracked':tracked})
     return {'tracked':len(tracked),'seconds':round(time.perf_counter()-t0,3)}
 
-def prepare(docs_root=None, api_model=None, manifest=None, seed_dir=None, exec_python=None, newton_repo=None, stages='all'):
+def prepare(docs_root=None, api_model=None, manifest=None, seed_dir=None, exec_python=None, newton_repo=None, stages='all', notebook_workers=1):
     docs_root=Path(docs_root or ROOT/'source'/'docs'); manifest=load_manifest(ROOT) if manifest is None else manifest
     old_cfg=manifest.get('stage_config'); cfg={'docs_root':str(docs_root),'newton_repo':str(newton_repo) if newton_repo else '', 'mode':MODE}
     if old_cfg!=cfg: manifest.clear(); manifest['stage_config']=cfg
     steps=['api','docs','notebooks','chrome','search','track'] if stages=='all' else stages.split(',')
-    out={}; all_titles={}
-    # gather title catalogue from existing routes for unchanged paths later
-    if (GEN/'routes').exists():
+    out={}; all_titles=dict(manifest.get('route_titles') or {})
+    # gather title catalogue from existing routes only on first/cold runs
+    if not all_titles and (GEN/'routes').exists():
         for p in (GEN/'routes').rglob('*.json'):
             rec=read_json(p,{}) or {}
             if rec.get('title'): all_titles[p.relative_to(GEN/'routes').with_suffix('').as_posix()]=rec['title']
@@ -423,10 +465,10 @@ def prepare(docs_root=None, api_model=None, manifest=None, seed_dir=None, exec_p
         out['docs']=docs_stage(docs_root,manifest,all_titles)
         changed_routes+=out['docs'].get('changed_routes',[])
     if 'notebooks' in steps:
-        out['notebooks']=notebook_stage(docs_root,manifest,all_titles,seed_dir,exec_python,newton_repo)
+        out['notebooks']=notebook_stage(docs_root,manifest,all_titles,seed_dir,exec_python,newton_repo,notebook_workers=notebook_workers)
         changed_routes+=out['notebooks'].get('changed_routes',[])
-    # reconcile title catalogue with actual route files (drops deleted routes, adds new ones)
-    if (GEN/'routes').exists():
+    # reconcile title catalogue with actual route files only when routes changed
+    if (GEN/'routes').exists() and (changed_routes or out.get('api',{}).get('changed') or not all_titles):
         keep={}
         for p in (GEN/'routes').rglob('*.json'):
             rel=p.relative_to(GEN/'routes').with_suffix('').as_posix()
@@ -434,6 +476,7 @@ def prepare(docs_root=None, api_model=None, manifest=None, seed_dir=None, exec_p
             else:
                 rec=read_json(p,{}) or {}; keep[rel]=rec.get('title',rel)
         all_titles=keep
+    manifest['route_titles']=all_titles
     if 'chrome' in steps:
         extra=update_chrome_and_nav(all_titles,manifest,changed_routes)
         changed_routes+=extra
@@ -445,11 +488,12 @@ def prepare(docs_root=None, api_model=None, manifest=None, seed_dir=None, exec_p
         cr=changed_routes if any(k in steps for k in ('docs','api','notebooks','chrome')) or fixed else None
         out['search']=search_stage(manifest,cr)
     if 'track' in steps:
-        out['track']=track_stage(manifest,force=bool(changed_routes) or not (ROOT/'.nift'/'tracked.json').exists())
+        dirty=(out.get('docs',{}).get('titles_changed') or out.get('notebooks',{}).get('titles_changed') or out.get('api',{}).get('changed') or not (ROOT/'.nift'/'tracked.json').exists())
+        out['track']=track_stage(manifest,force=bool(dirty))
     save_manifest(ROOT,manifest)
     return out
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(); ap.add_argument('--docs-root'); ap.add_argument('--api-model'); ap.add_argument('--seed-dir'); ap.add_argument('--exec-python'); ap.add_argument('--newton-repo'); ap.add_argument('--stage',default='all')
-    a=ap.parse_args(); res=prepare(a.docs_root,a.api_model,seed_dir=a.seed_dir,exec_python=a.exec_python,newton_repo=a.newton_repo,stages=a.stage)
+    ap=argparse.ArgumentParser(); ap.add_argument('--docs-root'); ap.add_argument('--api-model'); ap.add_argument('--seed-dir'); ap.add_argument('--exec-python'); ap.add_argument('--newton-repo'); ap.add_argument('--stage',default='all'); ap.add_argument('--notebook-workers',type=int,default=1)
+    a=ap.parse_args(); res=prepare(a.docs_root,a.api_model,seed_dir=a.seed_dir,exec_python=a.exec_python,newton_repo=a.newton_repo,stages=a.stage,notebook_workers=a.notebook_workers)
     print(json.dumps(res,indent=2,default=str))
